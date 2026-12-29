@@ -1,0 +1,41 @@
+import { start } from './lib.mjs';
+const t = await start();
+const host = await t.page(), guest = await t.page();
+const click = async (p, re) => { await p.waitForFunction(src => [...document.querySelectorAll('button')].some(b => new RegExp(src).test(b.textContent) && !b.disabled), re.source, { timeout: 120000, polling: 200 }); await p.evaluate(src => [...document.querySelectorAll('button')].find(b => new RegExp(src).test(b.textContent)).click(), re.source); };
+const wait = ms => host.waitForTimeout(ms);
+const G = (p, fn, a) => p.evaluate(fn, a);
+for (const p of [host, guest]) p.setDefaultTimeout(120000);
+let fails = 0; const check = (name, ok, extra = '') => { console.log((ok ? 'PASS ' : 'FAIL ') + name + ' ' + extra); if (!ok) fails++; };
+
+await click(host, /Multiplayer/); await click(host, /Free-For-All/); await click(host, /Host game/);
+await host.waitForFunction(() => /Deploy squad/i.test(document.body.textContent), null, { timeout: 90000, polling: 200 });
+const code = (await host.locator('body').innerText()).match(/\b[A-HJ-NP-Z2-9]{5}\b/)[0];
+const join = async p => { await click(p, /Multiplayer/); await p.waitForFunction(() => !!document.querySelector('input[placeholder="CODE"]'), null, { timeout: 90000, polling: 200 }); await p.evaluate(v => { const i = document.querySelector('input[placeholder="CODE"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, v); i.dispatchEvent(new Event('input', { bubbles: true })); }, code); await p.waitForTimeout(100); await click(p, /Join ▸/); };
+await join(guest); await wait(800); await click(host, /Deploy squad/);
+const ready = async p => { await p.waitForFunction(() => window.__game, null, { timeout: 90000, polling: 200 }); await G(p, () => { const g = window.__game; g.render = () => {}; g.resume = () => {}; g.paused = false; }); };
+await ready(host); await ready(guest); await wait(2500);
+check('arena loads for both', await G(host, () => window.__game.net.remotes.size) === 1 && await G(guest, () => window.__game.net.remotes.size) === 1);
+const gid = await G(guest, () => window.__game.mpCfg.session.localId);
+await G(host, id => { window.__game.net.pvpDamage(id, 40); }, gid); await wait(600);
+check('host damages guest', await G(guest, () => window.__game.player.hp) < 100);
+await G(guest, () => { const g = window.__game; const r = [...g.net.remotes.values()][0]; g.net.pvpDamage(r.id, 999); }); await wait(900);
+console.log('score', await G(guest, () => window.__game.net.localKills), await G(host, () => window.__game.net.localDeaths), await G(host, () => [...window.__game.net.remotes.values()][0].kills), await G(guest, () => [...window.__game.net.remotes.values()][0].deaths));
+check('guest frags host, both scoreboards agree', await G(guest, () => window.__game.net.localKills) === 1 && await G(host, () => window.__game.net.localDeaths) === 1 && await G(host, () => [...window.__game.net.remotes.values()][0].kills) === 1);
+await wait(7000);
+check('host respawns', await G(host, () => !window.__game.player.dead && window.__game.player.hp === 100));
+// arc lightning hurts rivals
+await G(guest, () => { const g = window.__game; const r = [...g.net.remotes.values()][0]; g.player.pos.copy(r.group.position); g.player.pos.x += 5; g.player.vel.set(0,0,0); g.equipInstant(6); g.player.yaw = Math.PI / 2; g.player.pitch = 0; g.mouse.left = true; });
+await wait(2500);
+const hp = await G(host, () => window.__game.player.hp); check('arc gun hurts players', hp < 100 || await G(host, () => window.__game.net.localDeaths) > 1, 'hp ' + hp);
+await G(guest, () => { window.__game.mouse.left = false; });
+// shared pickup with respawn
+const k = await G(guest, () => { const g = window.__game; const k = g.pickups.find(k => !k.taken && k.kind === 'ammo'); g.ammo[k.ammo] = 0; g.player.pos.copy(k.pos); g.player.vel.set(0,0,0); return k.id; });
+await wait(1500);
+check('arena pickup disappears for both', await G(host, id => window.__game.pickups.find(k => k.id === id).taken, k) && await G(guest, id => window.__game.pickups.find(k => k.id === id).taken, k));
+await G(host, () => { window.__game.render = () => {}; }); const third = await t.page(); await join(third); await ready(third); await wait(3000);
+check('late joiner drops into the running match', await G(third, () => window.__game.net.remotes.size) === 2 && await G(host, () => window.__game.net.remotes.size) === 2 && await G(guest, () => window.__game.net.remotes.size) === 2);
+check('late joiner receives world state', await G(third, id => window.__game.pickups.find(k => k.id === id).taken, k));
+await third.close({ runBeforeUnload: true }); await wait(2500);
+check('departed player removed everywhere', await G(host, () => window.__game.net.remotes.size) === 1 && await G(guest, () => window.__game.net.remotes.size) === 1);
+console.log('failures', fails); console.log([...new Set(t.errors)].slice(0, 10).join('\n'));
+await t.close();
